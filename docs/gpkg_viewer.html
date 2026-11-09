@@ -192,6 +192,24 @@ input[type=range].op-slider{width:60px;accent-color:var(--accent);cursor:pointer
 .section-title{font-size:.58rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);padding-bottom:3px;border-bottom:1px solid var(--border);margin-bottom:3px;flex-shrink:0}
 .layer-select{width:100%;background:var(--panel2);border:1px solid var(--border2);color:var(--text);font-family:inherit;font-size:.68rem;padding:3px 5px;border-radius:2px;cursor:pointer;outline:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath fill='%23546070' d='M6 8L1 3h10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 5px center;flex-shrink:0}
 .layer-select:focus{border-color:var(--accent)}
+/* Multi-file layer list */
+.layer-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow-y:auto}
+.layer-list::-webkit-scrollbar{width:3px}
+.layer-list::-webkit-scrollbar-thumb{background:var(--border2)}
+.ll-file{border:1px solid var(--border);border-radius:2px;background:var(--panel2)}
+.ll-file-head{display:flex;align-items:center;gap:4px;padding:2px 4px;border-bottom:1px solid var(--border);font-size:.6rem;color:var(--muted)}
+.ll-file-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-file-rm{cursor:pointer;padding:0 2px;font-size:.75rem;line-height:1}
+.ll-file-rm:hover{color:var(--danger)}
+.ll-row{display:flex;align-items:center;gap:4px;padding:2px 4px;cursor:pointer;font-size:.66rem;border-left:2px solid transparent}
+.ll-row:hover{background:var(--panel)}
+.ll-row.active{border-left-color:var(--accent);background:var(--panel)}
+.ll-row.active .ll-name{color:var(--accent);font-weight:600}
+.ll-row input[type=checkbox]{accent-color:var(--accent);margin:0;flex-shrink:0;cursor:pointer}
+.ll-swatch{width:8px;height:8px;border-radius:1px;flex-shrink:0;border:1px solid var(--border2)}
+.ll-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ll-count{font-size:.58rem;color:var(--muted);flex-shrink:0}
+.ll-row.unloaded .ll-name{opacity:.6}
 .col-item{display:flex;align-items:center;gap:4px;padding:2px 3px;border-radius:2px;cursor:pointer;font-size:.67rem;transition:background .1s}
 .col-item:hover{background:var(--panel3)}
 .col-item input[type=checkbox]{accent-color:var(--accent);cursor:pointer;flex-shrink:0;width:11px;height:11px}
@@ -364,13 +382,13 @@ html[data-theme="light"] .leaflet-popup-content-wrapper, html[data-theme="light"
   <div class="sidebar" id="sidebar">
     <div class="sidebar-content">
       <div class="upload-zone" id="uploadZone">
-        <input type="file" id="fileInput" accept=".gpkg"/>
-        <div class="icon">📦</div><strong>Drop .gpkg here</strong><p>or click to browse</p>
+        <input type="file" id="fileInput" accept=".gpkg" multiple/>
+        <div class="icon">📦</div><strong>Drop .gpkg file(s) here</strong><p>or click to browse — add as many as you like</p>
       </div>
-      <div class="no-data" id="noDataMsg">Load a .gpkg file to start.</div>
+      <div class="no-data" id="noDataMsg">Load one or more .gpkg files to start.</div>
       <div id="layerSection" style="display:none;flex-shrink:0">
-        <div class="section-title">Layer</div>
-        <select class="layer-select" id="layerSelect"></select>
+        <div class="section-title">Layers — click to select, ☑ to show</div>
+        <div class="layer-list" id="layerList"></div>
       </div>
       <div id="colSection" style="display:none">
         <div class="section-title">Columns — ✓ filter / 📊 plot</div>
@@ -411,6 +429,9 @@ html[data-theme="light"] .leaflet-popup-content-wrapper, html[data-theme="light"
       <button class="basemap-btn active" data-layer="carto-dark">Carto Dark</button>
       <button class="basemap-btn" data-layer="osm">OSM</button>
       <button class="basemap-btn" data-layer="carto-light">Carto Light</button>
+      <button class="basemap-btn" data-layer="basemapde">basemap.de</button>
+      <button class="basemap-btn" data-layer="topplus-light">TopPlus Light</button>
+      <button class="basemap-btn" data-layer="esri-imagery">Satellite</button>
       <button class="basemap-btn" data-layer="wms-sachsen">Sachsen DOP</button>
       <button class="basemap-btn bm-last" data-layer="none">None</button>
       <div class="top-bar-sep"></div>
@@ -530,6 +551,12 @@ const baseLayers = {
   'carto-dark':  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',  { attribution:'© OpenStreetMap © CARTO', maxZoom:20 }),
   'osm':         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',             { attribution:'© OpenStreetMap contributors', maxZoom:19 }),
   'carto-light': L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { attribution:'© OpenStreetMap © CARTO', maxZoom:20 }),
+  // BKG basemap.de raster WMTS (Germany, CC BY 4.0, no key)
+  'basemapde':   L.tileLayer('https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png', { attribution:'© basemap.de / BKG', maxNativeZoom:18, maxZoom:20 }),
+  // BKG TopPlusOpen Light via WMS (Germany detailed, Europe/world coarse, dl-de/by-2-0, no key)
+  'topplus-light': L.tileLayer.wms('https://sgx.geodatenzentrum.de/wms_topplus_open', { layers:'web_light', format:'image/png', transparent:false, attribution:'© BKG TopPlusOpen', maxZoom:20 }),
+  // Esri World Imagery (worldwide satellite, no key; note {y}/{x} order)
+  'esri-imagery': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution:'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community', maxNativeZoom:19, maxZoom:20 }),
   'wms-sachsen': L.tileLayer.wms('https://geodienste.sachsen.de/wms_geosn_dop-rgb/guest', { layers:'sn_dop_020', format:'image/png', transparent:false, attribution:'© GeoSN Sachsen', maxZoom:20 }),
   'none': null
 };
@@ -558,13 +585,21 @@ document.querySelectorAll('.theme-btn').forEach(btn => {
     if (treeRoot) drawDendrogram();
   });
 });
-document.getElementById('geoColor').addEventListener('input', e => { geoFill = e.target.value; redrawStyle(); });
-document.getElementById('geoStroke').addEventListener('input', e => { geoStroke = e.target.value; redrawStyle(); });
+// Style controls apply to the selected layer only
+document.getElementById('geoColor').addEventListener('input', e => { geoFill = e.target.value; redrawStyle(); saveActiveState(); renderLayerList(); });
+document.getElementById('geoStroke').addEventListener('input', e => { geoStroke = e.target.value; redrawStyle(); saveActiveState(); });
 document.getElementById('fillOpacity').addEventListener('input', e => {
   geoFillOpacity = parseInt(e.target.value) / 100;
   document.getElementById('opVal').textContent = e.target.value + '%';
-  redrawStyle();
+  redrawStyle(); saveActiveState();
 });
+function syncStyleControls() {
+  document.getElementById('geoColor').value = geoFill;
+  document.getElementById('geoStroke').value = geoStroke;
+  const pct = Math.round(geoFillOpacity * 100);
+  document.getElementById('fillOpacity').value = pct;
+  document.getElementById('opVal').textContent = pct + '%';
+}
 function redrawStyle() {
   if (!geojsonLayer) return;
   if (featureColorMap.size > 0) {
@@ -704,36 +739,190 @@ const uploadZone = document.getElementById('uploadZone');
 const fileInput  = document.getElementById('fileInput');
 uploadZone.addEventListener('dragover', e=>{e.preventDefault();uploadZone.classList.add('drag');});
 uploadZone.addEventListener('dragleave', ()=>uploadZone.classList.remove('drag'));
-uploadZone.addEventListener('drop', e=>{e.preventDefault();uploadZone.classList.remove('drag');const f=e.dataTransfer.files[0];if(f)loadFile(f);});
-fileInput.addEventListener('change', ()=>{if(fileInput.files[0])loadFile(fileInput.files[0]);});
+uploadZone.addEventListener('drop', e=>{e.preventDefault();uploadZone.classList.remove('drag');if(e.dataTransfer.files.length)loadFiles(e.dataTransfer.files);});
+fileInput.addEventListener('change', ()=>{if(fileInput.files.length)loadFiles(fileInput.files);});
 
-async function loadFile(file) {
-  showOverlay('Reading file…');
-  try {
-    const buf = await file.arrayBuffer();
-    showOverlay('Opening GeoPackage…');
-    db = new SQL.Database(new Uint8Array(buf));
-    const layers = getGeoPackageLayers();
-    if (!layers.length) throw new Error('No geometry feature layers found.');
-    populateLayerSelect(layers);
-    document.getElementById('noDataMsg').style.display='none';
-    document.getElementById('layerSection').style.display='block';
-    showMlySection();
-    setStatus(file.name+' — '+layers.length+' layer(s)', true);
-    await loadLayer(layers[0]);
-  } catch(e) { hideOverlay(); alert('Error: '+e.message); console.error(e); }
+/* ── Multi-file / multi-layer state ─────────────────────────
+   Every layer of every loaded file is an "entry" holding its own
+   filters, features, distribution columns, tree and style. The
+   selected (active) entry is mirrored into the globals above, so
+   all panels operate on whichever layer is selected.            */
+const LAYER_PALETTE = ['#c8f530','#30c8f5','#f5a030','#f53080','#a070f5','#30f580','#f5e030','#f55030'];
+let fileEntries = [];      // {id, name, db, layers:[entry]}
+let activeEntry = null;
+let _entrySeq = 0, _fileSeq = 0;
+
+function makeLayerEntry(file, layerName) {
+  const c = LAYER_PALETTE[_entrySeq % LAYER_PALETTE.length];
+  return {
+    id: 'L' + (++_entrySeq), file, layerName, loaded: false, visible: false,
+    geomColumn: 'geom', layerSRID: 4326, projTransform: null, columns: [],
+    activeFilters: {}, currentFeatures: [], distCols: new Set(), geojsonLayer: null,
+    treeLevels: [], treeRoot: null, featureColorMap: new Map(), activeTreeNode: null,
+    geoFill: c, geoStroke: c, geoFillOpacity: 0.2
+  };
 }
+function allEntries() { return fileEntries.flatMap(f => f.layers); }
+
+function saveActiveState() {
+  const e = activeEntry; if (!e) return;
+  Object.assign(e, { geomColumn, layerSRID, projTransform, columns, activeFilters, currentFeatures, distCols,
+    geojsonLayer, treeLevels, treeRoot, featureColorMap, activeTreeNode, geoFill, geoStroke, geoFillOpacity });
+}
+function restoreEntryState(e) {
+  db = e.file.db; currentLayer = e.layerName;
+  ({ geomColumn, layerSRID, projTransform, columns, activeFilters, currentFeatures, distCols,
+     geojsonLayer, treeLevels, treeRoot, featureColorMap, activeTreeNode, geoFill, geoStroke, geoFillOpacity } = e);
+}
+
+async function loadFiles(fileList) {
+  if (!SQL) { alert('SQL.js is still initializing — try again in a moment.'); return; }
+  const files = [...fileList].filter(f => /\.gpkg$/i.test(f.name));
+  if (!files.length) { alert('Please choose .gpkg file(s).'); return; }
+  const newFirst = [];
+  for (const file of files) {
+    showOverlay(`Reading ${file.name}…`);
+    try {
+      const buf = await file.arrayBuffer();
+      const fdb = new SQL.Database(new Uint8Array(buf));
+      const layers = getGeoPackageLayers(fdb);
+      if (!layers.length) { fdb.close(); throw new Error('No geometry feature layers found.'); }
+      const fe = { id: 'F' + (++_fileSeq), name: file.name, db: fdb, layers: [] };
+      fe.layers = layers.map(l => makeLayerEntry(fe, l));
+      fileEntries.push(fe);
+      newFirst.push(fe.layers[0]);
+    } catch (e) { alert(`Error in ${file.name}: ${e.message}`); console.error(e); }
+  }
+  hideOverlay();
+  fileInput.value = '';   // allow adding the same file again later
+  if (!fileEntries.length) return;
+  document.getElementById('noDataMsg').style.display = 'none';
+  document.getElementById('layerSection').style.display = 'block';
+  showMlySection();
+  renderLayerList();
+  // Show the first layer of each newly added file; the last one ends up selected
+  for (const e of newFirst) await activateEntry(e);
+}
+
+async function activateEntry(e) {
+  if (!e || e === activeEntry) return;
+  saveActiveState();
+  closeDropdown(); closeNodeOrderPopup(); hideTreeTip();
+  activeEntry = e;
+  restoreEntryState(e);
+  syncStyleControls();
+  if (!e.loaded) {
+    e.visible = true;
+    await loadLayer(e.layerName);
+    e.loaded = true;
+    saveActiveState();
+  } else {
+    restoreLayerUI();
+  }
+  if (geojsonLayer && e.visible) geojsonLayer.bringToFront();
+  renderLayerList();
+  setStatus(`${e.file.name} › ${e.layerName} — ${currentFeatures.length} features`, true);
+}
+
+// Rebuild sidebar / filter / dist / tree panels from the restored globals
+function restoreLayerUI() {
+  setDebug([`Layer: ${currentLayer}`, `Geom: ${geomColumn}`, `SRID: ${layerSRID}`, `${columns.length} columns`]);
+  renderColList();
+  document.getElementById('colSection').style.display = 'flex';
+
+  const saved = activeFilters;
+  clearAllFilters(true);
+  for (const col of Object.keys(saved)) {
+    addFilterCard(col, saved[col]);
+    const chk = document.getElementById(`cc_${escAttr(col)}`); if (chk) chk.checked = true;
+  }
+  document.getElementById('resultInfo').innerHTML = `<strong>${currentFeatures.length}</strong> features`;
+  document.getElementById('exportBtn').style.display = currentFeatures.length ? 'inline-block' : 'none';
+
+  document.querySelectorAll('#colList .col-item-dist').forEach(el => {
+    const col = columns.find(c => escAttr(c.name) === el.dataset.distcol);
+    el.classList.toggle('active', !!col && distCols.has(col.name));
+  });
+  const dp = document.getElementById('distPanel');
+  if (distCols.size) { dp.classList.remove('hidden'); renderDistribution(); } else dp.classList.add('hidden');
+
+  renderLevelChips(); treePopulatePicker();
+  if (treeRoot) {
+    document.getElementById('treeEmptyMsg').style.display = 'none';
+    drawDendrogram(); renderTreeLegend();
+  } else resetTreeUI();
+}
+
+function setEntryVisible(e, vis) {
+  if (!e.loaded) { if (vis) activateEntry(e); return; }
+  e.visible = vis;
+  const gl = e === activeEntry ? geojsonLayer : e.geojsonLayer;
+  if (gl) { if (vis) { gl.addTo(map); if (e === activeEntry) gl.bringToFront(); } else map.removeLayer(gl); }
+  renderLayerList();
+}
+
+function removeFile(fe) {
+  saveActiveState();
+  fe.layers.forEach(e => { if (e.geojsonLayer) map.removeLayer(e.geojsonLayer); });
+  const wasActive = activeEntry && activeEntry.file === fe;
+  fileEntries = fileEntries.filter(f => f !== fe);
+  try { fe.db.close(); } catch (e) {}
+  if (wasActive) {
+    activeEntry = null; geojsonLayer = null;
+    const next = allEntries().find(e => e.loaded) || allEntries()[0];
+    if (next) activateEntry(next); else resetToEmpty();
+  }
+  renderLayerList();
+}
+
+function resetToEmpty() {
+  db = null; currentLayer = null; columns = []; activeFilters = {}; currentFeatures = [];
+  distCols = new Set(); treeLevels = []; treeRoot = null; featureColorMap = new Map(); activeTreeNode = null;
+  geojsonLayer = null; projTransform = null;
+  closeDropdown(); closeNodeOrderPopup();
+  clearAllFilters(false);
+  document.getElementById('colList').innerHTML = '';
+  document.getElementById('colSection').style.display = 'none';
+  document.getElementById('layerSection').style.display = 'none';
+  document.getElementById('noDataMsg').style.display = '';
+  document.getElementById('distPanel').classList.add('hidden');
+  document.getElementById('exportBtn').style.display = 'none';
+  renderLevelChips(); treePopulatePicker(); resetTreeUI();
+  setDebug([]);
+  setStatus('No file loaded');
+}
+
+function renderLayerList() {
+  const list = document.getElementById('layerList');
+  list.innerHTML = fileEntries.map(fe => `
+    <div class="ll-file">
+      <div class="ll-file-head"><span class="ll-file-name" title="${escHtml(fe.name)}">📦 ${escHtml(fe.name)}</span><span class="ll-file-rm" data-fid="${fe.id}" title="Remove file">×</span></div>
+      ${fe.layers.map(e => {
+        const fill = e === activeEntry ? geoFill : e.geoFill;
+        const n = e === activeEntry ? currentFeatures.length : e.currentFeatures.length;
+        return `<div class="ll-row${e === activeEntry ? ' active' : ''}${e.loaded ? '' : ' unloaded'}" data-eid="${e.id}">
+          <input type="checkbox" class="ll-vis" ${e.visible ? 'checked' : ''} title="Show on map">
+          <span class="ll-swatch" style="background:${fill}"></span>
+          <span class="ll-name" title="${escHtml(e.layerName)}">${escHtml(e.layerName)}</span>
+          <span class="ll-count">${e.loaded ? n : ''}</span>
+        </div>`;
+      }).join('')}
+    </div>`).join('');
+}
+document.getElementById('layerList').addEventListener('click', ev => {
+  const rm = ev.target.closest('.ll-file-rm');
+  if (rm) { const fe = fileEntries.find(f => f.id === rm.dataset.fid); if (fe) removeFile(fe); return; }
+  const row = ev.target.closest('.ll-row'); if (!row) return;
+  const e = allEntries().find(x => x.id === row.dataset.eid); if (!e) return;
+  if (ev.target.classList.contains('ll-vis')) setEntryVisible(e, ev.target.checked);
+  else activateEntry(e);
+});
 
 /* ── Layer discovery ──────────────────────────────────────── */
-function getGeoPackageLayers() {
-  try { const r=db.exec(`SELECT table_name FROM gpkg_contents WHERE data_type='features'`); if(r.length&&r[0].values.length) return r[0].values.map(v=>v[0]); } catch(e){}
-  try { const r=db.exec(`SELECT DISTINCT table_name FROM gpkg_geometry_columns`); if(r.length&&r[0].values.length) return r[0].values.map(v=>v[0]); } catch(e){}
+function getGeoPackageLayers(d = db) {
+  try { const r=d.exec(`SELECT table_name FROM gpkg_contents WHERE data_type='features'`); if(r.length&&r[0].values.length) return r[0].values.map(v=>v[0]); } catch(e){}
+  try { const r=d.exec(`SELECT DISTINCT table_name FROM gpkg_geometry_columns`); if(r.length&&r[0].values.length) return r[0].values.map(v=>v[0]); } catch(e){}
   return [];
-}
-function populateLayerSelect(layers) {
-  const sel=document.getElementById('layerSelect');
-  sel.innerHTML=layers.map(l=>`<option value="${escHtml(l)}">${escHtml(l)}</option>`).join('');
-  sel.onchange=()=>loadLayer(sel.value);
 }
 
 /* ── Load layer ───────────────────────────────────────────── */
@@ -776,14 +965,18 @@ async function loadLayer(layerName) {
   treeLevels=[]; treeRoot=null; featureColorMap.clear(); activeTreeNode=null;
   renderLevelChips();
   treePopulatePicker();
-  document.getElementById('treeSvg').innerHTML='';
+  resetTreeUI();
+  await applyFilters();
+}
+function resetTreeUI() {
+  const svg=document.getElementById('treeSvg');
+  svg.innerHTML=''; svg.removeAttribute('width'); svg.removeAttribute('height');
   document.getElementById('treeEmptyMsg').style.display='flex';
   document.getElementById('treeLegendBar').style.display='none';
   document.getElementById('treeFitBtn').style.display='none';
   document.getElementById('treeDownSvgBtn').style.display='none';
   document.getElementById('treeDownPngBtn').style.display='none';
   document.getElementById('treeClearBtn').style.display='none';
-  await applyFilters();
 }
 function inferType(t){return t&&/INT|REAL|FLOAT|DOUBLE|NUMERIC|DECIMAL|NUMBER/i.test(t)?'number':'text';}
 
@@ -857,7 +1050,7 @@ function clearAllFilters(keepData) {
 document.getElementById('resetBtn').addEventListener('click',()=>{clearAllFilters(false);applyFilters();});
 function updateResetBtn(){document.getElementById('resetBtn').style.display=document.querySelectorAll('#filterCards .fcard').length?'inline-block':'none';}
 
-function addFilterCard(colName) {
+function addFilterCard(colName, saved) {  // saved: existing filter state to restore (layer switch)
   // Guard: don't add duplicate
   const safeId=escAttr(colName);
   if (document.getElementById(`fcard_${safeId}`)) return;
@@ -878,13 +1071,18 @@ function addFilterCard(colName) {
         <span>–</span>
         <input type="number" id="rmax_${safeId}" placeholder="Max${mx!==''?' '+mx:''}" step="any">
       </div></div>`;
-    activeFilters[colName]={type:'number',min:null,max:null};
+    activeFilters[colName]=saved||{type:'number',min:null,max:null};
+    if(saved){
+      if(saved.min!==null) card.querySelector(`#rmin_${safeId}`).value=saved.min;
+      if(saved.max!==null) card.querySelector(`#rmax_${safeId}`).value=saved.max;
+    }
     card.querySelector(`#rmin_${safeId}`).addEventListener('input',e=>{activeFilters[colName].min=e.target.value!==''?parseFloat(e.target.value):null;});
     card.querySelector(`#rmax_${safeId}`).addEventListener('input',e=>{activeFilters[colName].max=e.target.value!==''?parseFloat(e.target.value):null;});
   } else {
     let values=[];
-    try{const r=db.exec(`SELECT DISTINCT "${colName}" FROM "${currentLayer}" WHERE "${colName}" IS NOT NULL ORDER BY "${colName}" LIMIT 2000`);if(r.length)values=r[0].values.map(v=>v[0]===null?'':String(v[0]));}catch(e){}
-    activeFilters[colName]={type:'text',values:new Set(values),all:values};
+    if(saved) values=saved.all;
+    else try{const r=db.exec(`SELECT DISTINCT "${colName}" FROM "${currentLayer}" WHERE "${colName}" IS NOT NULL ORDER BY "${colName}" LIMIT 2000`);if(r.length)values=r[0].values.map(v=>v[0]===null?'':String(v[0]));}catch(e){}
+    activeFilters[colName]=saved||{type:'text',values:new Set(values),all:values};
     card.innerHTML=`
       <div class="fcard-head"><span class="type-dot"></span><span class="fcard-colname" title="${escHtml(colName)}">${escHtml(colName)}</span><span class="fcard-remove">×</span></div>
       <div class="fcard-body">
@@ -895,6 +1093,7 @@ function addFilterCard(colName) {
     const preview=card.querySelector(`#msprev_${safeId}`);
     msTriggerMap[colName]={trigger,preview};
     trigger.addEventListener('click',e=>{e.stopPropagation();openDropdown(colName,trigger);});
+    if(saved) updateCardPreview(colName);
   }
 
   card.querySelector('.fcard-remove').addEventListener('click',()=>{
@@ -918,7 +1117,12 @@ function removeFilterCard(colName) {
 
 /* ── Apply filters ───────────────────────────────────────── */
 document.getElementById('applyBtn').addEventListener('click',applyFilters);
-async function applyFilters(){showOverlay('Querying…');await delay(30);try{_applyFilters();}catch(e){hideOverlay();alert('Query error: '+e.message);console.error(e);}}
+async function applyFilters(){
+  if(!db||!currentLayer) return;
+  showOverlay('Querying…');await delay(30);
+  try{_applyFilters();}catch(e){hideOverlay();alert('Query error: '+e.message);console.error(e);}
+  saveActiveState(); renderLayerList();
+}
 
 function _applyFilters() {
   const clauses=[];
@@ -1091,7 +1295,10 @@ function renderGeoJSON(fc){
       const rows=Object.entries(props).map(([k,v])=>`<tr><td style="color:#546070;padding-right:8px;white-space:nowrap;vertical-align:top;max-width:180px;overflow:hidden;text-overflow:ellipsis">${escHtml(k)}</td><td style="word-break:break-word;max-width:260px">${escHtml(String(v??''))}</td></tr>`).join('');
       layer.bindPopup(`<div style="font-family:'JetBrains Mono',monospace;font-size:10px;min-width:300px;max-width:480px"><table style="border-collapse:collapse;width:100%">${rows}</table></div>`,{maxHeight:320,maxWidth:520});
     }
-  }).addTo(map);
+  });
+  // Respect the layer's visibility toggle (multi-layer mode)
+  if (activeEntry && !activeEntry.visible) return;
+  geojsonLayer.addTo(map);
   try{const b=geojsonLayer.getBounds();if(b.isValid())map.fitBounds(b,{padding:[24,24],maxZoom:18});}catch(e){}
 }
 
