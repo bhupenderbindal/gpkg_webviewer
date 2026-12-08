@@ -254,6 +254,22 @@ input[type=range].op-slider{width:60px;accent-color:var(--accent);cursor:pointer
 .tree-col-select{flex:1;background:var(--panel2);border:1px solid var(--border2);color:var(--text);font-family:inherit;font-size:.67rem;padding:2px 4px;border-radius:2px;cursor:pointer;outline:none;appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12'%3E%3Cpath fill='%23546070' d='M6 8L1 3h10z'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 4px center}
 .tree-col-select:focus{border-color:var(--accent)}
 .tree-warn{font-size:.57rem;color:var(--danger)}
+/* Numeric binning controls */
+.tree-bin-row{display:flex;gap:3px;align-items:center}
+.tree-bin-row .tree-col-select{flex:1;min-width:0}
+.tree-bin-input{background:var(--panel2);border:1px solid var(--border2);color:var(--text);font-family:inherit;font-size:.67rem;padding:2px 4px;border-radius:2px;outline:none;min-width:0}
+.tree-bin-input:focus{border-color:var(--accent)}
+#treeBinK{width:40px;flex-shrink:0}
+#treeBinCuts{flex:1.4}
+.tree-bin-k-lbl{font-size:.57rem;color:var(--muted);flex-shrink:0}
+.tree-bin-preview{display:flex;flex-direction:column;gap:1px;font-size:.58rem;color:var(--muted);max-height:96px;overflow-y:auto}
+.tree-bin-preview:empty{display:none}
+.tbp-row{display:flex;justify-content:space-between;gap:8px;padding:0 2px}
+.tbp-row span:first-child{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbp-row span:last-child{flex-shrink:0}
+.tree-level-chip .lc-bin{font-size:.53rem;color:var(--accent2);margin-left:3px;opacity:.85}
+.tree-level-chip .lc-edit{font-size:.62rem;color:var(--muted);cursor:pointer;margin-left:2px}
+.tree-level-chip .lc-edit:hover,.tree-level-chip .lc-edit.on{color:var(--accent)}
 
 /* SVG canvas area */
 .tree-svg-wrap{flex:1;overflow:auto;min-height:0;position:relative;cursor:grab}
@@ -498,7 +514,7 @@ html[data-theme="light"] .leaflet-popup-content-wrapper, html[data-theme="light"
 
     <!-- Level builder -->
     <div class="tree-builder">
-      <div class="tree-builder-hint">Add categorical split levels to color geometries:</div>
+      <div class="tree-builder-hint">Add split levels to color geometries — categorical (≤40 values) or numeric (binned):</div>
       <div class="tree-builder-levels" id="treeLevelList"></div>
       <div class="tree-add-row">
         <select class="tree-col-select" id="treeColPicker">
@@ -506,6 +522,18 @@ html[data-theme="light"] .leaflet-popup-content-wrapper, html[data-theme="light"
         </select>
         <button class="btn-sm accent" id="treeAddLevelBtn">+ Split</button>
       </div>
+      <div class="tree-bin-row" id="treeBinRow" style="display:none">
+        <select class="tree-col-select" id="treeBinMethod" title="How to split the numeric column">
+          <option value="quantile">Quantiles</option>
+          <option value="jenks">Natural breaks (Jenks)</option>
+          <option value="manual">Manual breaks</option>
+          <option value="raw">Raw values (≤40)</option>
+        </select>
+        <span class="tree-bin-k-lbl" id="treeBinKLbl">classes</span>
+        <input type="number" class="tree-bin-input" id="treeBinK" min="2" max="10" value="3" title="Number of classes (2–10)">
+        <input type="text" class="tree-bin-input" id="treeBinCuts" placeholder="breaks e.g. 10, 50, 100" title="Values to split at, separated by comma, ; or space (use . for decimals). Each class includes its upper break." style="display:none">
+      </div>
+      <div class="tree-bin-preview" id="treeBinPreview"></div>
       <div class="tree-warn" id="treeMaxValWarn"></div>
     </div>
 
@@ -808,6 +836,7 @@ async function activateEntry(e) {
   if (!e || e === activeEntry) return;
   saveActiveState();
   closeDropdown(); closeNodeOrderPopup(); hideTreeTip();
+  cancelTreeEdit(); resetBinControls(); document.getElementById('treeMaxValWarn').textContent = '';
   activeEntry = e;
   restoreEntryState(e);
   syncStyleControls();
@@ -879,7 +908,7 @@ function resetToEmpty() {
   db = null; currentLayer = null; columns = []; activeFilters = {}; currentFeatures = [];
   distCols = new Set(); treeLevels = []; treeRoot = null; featureColorMap = new Map(); activeTreeNode = null;
   geojsonLayer = null; projTransform = null;
-  closeDropdown(); closeNodeOrderPopup();
+  closeDropdown(); closeNodeOrderPopup(); cancelTreeEdit();
   clearAllFilters(false);
   document.getElementById('colList').innerHTML = '';
   document.getElementById('colSection').style.display = 'none';
@@ -1121,7 +1150,7 @@ async function applyFilters(){
   if(!db||!currentLayer) return;
   showOverlay('Querying…');await delay(30);
   try{_applyFilters();}catch(e){hideOverlay();alert('Query error: '+e.message);console.error(e);}
-  saveActiveState(); renderLayerList();
+  saveActiveState(); renderLayerList(); renderBinPreview();
 }
 
 function _applyFilters() {
@@ -1709,30 +1738,218 @@ function hideTreeTip() { _treeTip.style.display = 'none'; }
 // ── Column picker ────────────────────────────────────────
 function treePopulatePicker() {
   const sel = document.getElementById('treeColPicker');
-  const used = new Set(treeLevels.map(l => l.colName));
+  const editCol = _treeEditIdx >= 0 && treeLevels[_treeEditIdx] ? treeLevels[_treeEditIdx].colName : null;
+  const used = new Set(treeLevels.map(l => l.colName).filter(c => c !== editCol));
   const avail = columns.filter(c => !used.has(c.name));
   sel.innerHTML = '<option value="">— select column —</option>' +
-    avail.map(c => `<option value="${escHtml(c.name)}">${escHtml(c.name)}</option>`).join('');
+    avail.map(c => `<option value="${escHtml(c.name)}">${escHtml(c.name)}${c.type === 'number' ? ' (num)' : ''}</option>`).join('');
+  if (editCol) sel.value = editCol;
+  updateBinControls();
 }
+
+/* ── Numeric binning (quantiles / Jenks / manual) ─────────
+   A level may carry  bin: {method:'quantile'|'jenks', k}  or
+   {method:'manual', cuts:[…]}. Cuts are upper-inclusive class
+   bounds; quantile/Jenks cuts are recomputed from the currently
+   filtered features on every buildTree().                      */
+let _treeEditIdx = -1;    // index of the level being edited via ⚙, or -1
+const JENKS_MAX_N = 1500; // Jenks is O(k·n²) → sample larger inputs
+
+function binNames(n) {
+  const N = { 1: ['all'], 2: ['low', 'high'], 3: ['low', 'medium', 'high'],
+              4: ['low', 'medium-low', 'medium-high', 'high'],
+              5: ['very low', 'low', 'medium', 'high', 'very high'] };
+  return N[n] || Array.from({ length: n }, (_, i) => `class ${i + 1}`);
+}
+function fmtBinNum(v) {
+  if (!Number.isFinite(v)) return v > 0 ? '∞' : '−∞';
+  const a = Math.abs(v);
+  if (a === 0) return '0';
+  if (a >= 1e6 || a < 1e-3) return v.toExponential(2);
+  if (a >= 1000) return String(Math.round(v * 10) / 10);
+  return String(+v.toPrecision(4));
+}
+function numericColValues(colName) {
+  const out = [];
+  for (const f of currentFeatures) {
+    const r = f.properties[colName];
+    if (r === null || r === undefined || r === '') continue;
+    const v = Number(r); if (Number.isFinite(v)) out.push(v);
+  }
+  return out.sort((a, b) => a - b);
+}
+function quantileSorted(s, p) {
+  const pos = (s.length - 1) * p, lo = Math.floor(pos), hi = Math.min(lo + 1, s.length - 1);
+  return s[lo] + (s[hi] - s[lo]) * (pos - lo);
+}
+// Classic Fisher–Jenks; data sorted ascending, returns k+1 bounds [min, ub1, …, max]
+function jenksBreaks(data, k) {
+  const n = data.length;
+  const lower = Array.from({ length: n + 1 }, () => new Float64Array(k + 1));
+  const vc = Array.from({ length: n + 1 }, () => new Float64Array(k + 1));
+  for (let i = 1; i <= k; i++) { lower[1][i] = 1; vc[1][i] = 0; for (let j = 2; j <= n; j++) vc[j][i] = Infinity; }
+  for (let l = 2; l <= n; l++) {
+    let s1 = 0, s2 = 0, w = 0, v = 0;
+    for (let m = 1; m <= l; m++) {
+      const lcl = l - m + 1, val = data[lcl - 1];
+      w++; s1 += val; s2 += val * val; v = s2 - (s1 * s1) / w;
+      const i4 = lcl - 1;
+      if (i4 !== 0) for (let j = 2; j <= k; j++) {
+        if (vc[l][j] >= v + vc[i4][j - 1]) { lower[l][j] = lcl; vc[l][j] = v + vc[i4][j - 1]; }
+      }
+    }
+    lower[l][1] = 1; vc[l][1] = v;
+  }
+  const br = new Array(k + 1); br[0] = data[0]; br[k] = data[n - 1];
+  let kk = n;
+  for (let j = k; j >= 2; j--) { const id = lower[kk][j] - 2; br[j - 1] = data[id]; kk = lower[kk][j] - 1; }
+  return br;
+}
+function jenksCuts(sorted, k) {
+  let data = sorted;
+  if (data.length > JENKS_MAX_N) {
+    const n = data.length, s = [];
+    for (let i = 0; i < JENKS_MAX_N; i++) s.push(data[Math.round(i * (n - 1) / (JENKS_MAX_N - 1))]);
+    data = s;
+  }
+  const kk = Math.min(k, new Set(data).size);
+  if (kk < 2) return [];
+  return jenksBreaks(data, kk).slice(1, kk);
+}
+// → { cuts, labels } for a bin spec over sorted numeric values
+function computeBinning(sorted, bin) {
+  let cuts = [];
+  if (bin.method === 'manual') cuts = bin.cuts.slice();
+  else if (sorted.length) {
+    if (bin.method === 'quantile') for (let i = 1; i < bin.k; i++) cuts.push(quantileSorted(sorted, i / bin.k));
+    else cuts = jenksCuts(sorted, bin.k);
+    cuts = cuts.filter(c => c < sorted[sorted.length - 1]);   // no empty top classes
+  }
+  cuts = [...new Set(cuts)].sort((a, b) => a - b);
+  const mn = sorted.length ? Math.min(sorted[0], cuts.length ? cuts[0] : Infinity) : -Infinity;
+  const mx = sorted.length ? Math.max(sorted[sorted.length - 1], cuts.length ? cuts[cuts.length - 1] : -Infinity) : Infinity;
+  const labels = binNames(cuts.length + 1).map((nm, i) => {
+    const lo = i === 0 ? mn : cuts[i - 1], hi = i === cuts.length ? mx : cuts[i];
+    return `${nm} (${fmtBinNum(lo)}–${fmtBinNum(hi)})`;
+  });
+  return { cuts, labels };
+}
+function binLabelFor(level, raw) {
+  if (raw === null || raw === undefined || raw === '') return '∅';
+  const v = Number(raw); if (!Number.isFinite(v)) return '∅';
+  let i = 0; while (i < level._cuts.length && v > level._cuts[i]) i++;
+  return level._labels[i];
+}
+function readBinSettings() {
+  const method = document.getElementById('treeBinMethod').value;
+  if (method === 'raw') return { method };
+  if (method === 'manual') {
+    const cuts = [...new Set(document.getElementById('treeBinCuts').value.split(/[,;\s]+/)
+      .filter(s => s !== '').map(Number).filter(Number.isFinite))].sort((a, b) => a - b);
+    return { method, cuts };
+  }
+  const k = Math.min(10, Math.max(2, parseInt(document.getElementById('treeBinK').value) || 3));
+  return { method, k };
+}
+function selectedTreeCol() {
+  const name = document.getElementById('treeColPicker').value;
+  return columns.find(c => c.name === name) || null;
+}
+function updateBinControls() {
+  const col = selectedTreeCol();
+  const isNum = !!col && col.type === 'number';
+  document.getElementById('treeBinRow').style.display = isNum ? 'flex' : 'none';
+  const m = document.getElementById('treeBinMethod').value;
+  const showK = m === 'quantile' || m === 'jenks';
+  document.getElementById('treeBinK').style.display = showK ? '' : 'none';
+  document.getElementById('treeBinKLbl').style.display = showK ? '' : 'none';
+  document.getElementById('treeBinCuts').style.display = m === 'manual' ? '' : 'none';
+  renderBinPreview();
+}
+function renderBinPreview() {
+  const el = document.getElementById('treeBinPreview');
+  const col = selectedTreeCol();
+  if (!col || col.type !== 'number') { el.innerHTML = ''; return; }
+  const bin = readBinSettings();
+  if (bin.method === 'raw') {
+    const n = new Set(currentFeatures.map(f => f.properties[col.name])).size;
+    el.innerHTML = `<div class="tbp-row"><span>${n} distinct values</span><span>${n > TREE_MAX_VALS ? '⚠ max ' + TREE_MAX_VALS : ''}</span></div>`;
+    return;
+  }
+  if (bin.method === 'manual' && !bin.cuts.length) { el.innerHTML = '<div class="tbp-row"><span>Type break values to split at</span></div>'; return; }
+  const sorted = numericColValues(col.name);
+  if (!sorted.length) { el.innerHTML = '<div class="tbp-row"><span>No numeric values in current features</span></div>'; return; }
+  const b = computeBinning(sorted, bin);
+  const tmp = { _cuts: b.cuts, _labels: b.labels };
+  const counts = new Map(b.labels.map(l => [l, 0])); let nulls = 0;
+  currentFeatures.forEach(f => { const lb = binLabelFor(tmp, f.properties[col.name]); if (lb === '∅') nulls++; else counts.set(lb, counts.get(lb) + 1); });
+  el.innerHTML = b.labels.map(l => `<div class="tbp-row"><span title="${escHtml(l)}">${escHtml(l)}</span><span>${counts.get(l)}</span></div>`).join('') +
+    (nulls ? `<div class="tbp-row"><span>∅ (no value)</span><span>${nulls}</span></div>` : '');
+}
+function startEditLevel(i) {
+  const l = treeLevels[i]; if (!l) return;
+  _treeEditIdx = i;
+  const b = l.bin || { method: 'raw' };
+  document.getElementById('treeBinMethod').value = b.method;
+  if (b.k) document.getElementById('treeBinK').value = b.k;
+  document.getElementById('treeBinCuts').value = b.cuts ? b.cuts.join(', ') : '';
+  document.getElementById('treeAddLevelBtn').textContent = '✓ Update';
+  document.getElementById('treeMaxValWarn').textContent = '';
+  treePopulatePicker();   // selects the edited column + refreshes bin controls
+  renderLevelChips();
+}
+function cancelTreeEdit() {
+  _treeEditIdx = -1;
+  document.getElementById('treeAddLevelBtn').textContent = '+ Split';
+}
+function resetBinControls() {
+  document.getElementById('treeBinMethod').value = 'quantile';
+  document.getElementById('treeBinK').value = 3;
+  document.getElementById('treeBinCuts').value = '';
+}
+
+document.getElementById('treeColPicker').addEventListener('change', () => {
+  if (_treeEditIdx < 0) resetBinControls();
+  document.getElementById('treeMaxValWarn').textContent = '';
+  updateBinControls();
+});
+document.getElementById('treeBinMethod').addEventListener('change', updateBinControls);
+document.getElementById('treeBinK').addEventListener('input', renderBinPreview);
+document.getElementById('treeBinCuts').addEventListener('input', renderBinPreview);
 
 document.getElementById('treeAddLevelBtn').addEventListener('click', () => {
   const sel = document.getElementById('treeColPicker');
   const colName = sel.value;
   if (!colName || !db) return;
-  let nDistinct = 0;
-  if (currentFeatures.length > 0) {
-    nDistinct = new Set(currentFeatures.map(f => f.properties[colName])).size;
-  } else {
-    try { const r = db.exec(`SELECT COUNT(DISTINCT "${colName}") FROM "${currentLayer}"`); if (r.length) nDistinct = r[0].values[0][0]; } catch (e) {}
-  }
   const warn = document.getElementById('treeMaxValWarn');
-  if (nDistinct > TREE_MAX_VALS) { warn.textContent = `\u26a0 ${nDistinct} distinct values \u2014 max is ${TREE_MAX_VALS}`; return; }
+  const col = columns.find(c => c.name === colName);
+  const bin = col && col.type === 'number' ? readBinSettings() : null;
+  let level;
+  if (bin && bin.method !== 'raw') {
+    if (bin.method === 'manual' && !bin.cuts.length) { warn.textContent = '⚠ Type one or more break values, e.g. 10, 50'; return; }
+    level = { colName, bin };
+  } else {
+    let nDistinct = 0;
+    if (currentFeatures.length > 0) {
+      nDistinct = new Set(currentFeatures.map(f => f.properties[colName])).size;
+    } else {
+      try { const r = db.exec(`SELECT COUNT(DISTINCT "${colName}") FROM "${currentLayer}"`); if (r.length) nDistinct = r[0].values[0][0]; } catch (e) {}
+    }
+    if (nDistinct > TREE_MAX_VALS) {
+      warn.textContent = `⚠ ${nDistinct} distinct values — max is ${TREE_MAX_VALS}` + (bin ? ' (use quantiles, Jenks or manual breaks)' : '');
+      return;
+    }
+    level = { colName };
+  }
   warn.textContent = '';
-  treeLevels.push({ colName });
+  if (_treeEditIdx >= 0 && treeLevels[_treeEditIdx]) treeLevels[_treeEditIdx] = level;
+  else treeLevels.push(level);
+  cancelTreeEdit(); resetBinControls();
   renderLevelChips(); treePopulatePicker(); buildTree();
 });
 
 document.getElementById('treeClearBtn').addEventListener('click', () => {
+  cancelTreeEdit();
   treeLevels = []; treeRoot = null; featureColorMap.clear();
   renderLevelChips(); treePopulatePicker();
   const svg = document.getElementById('treeSvg');
@@ -1747,6 +1964,19 @@ document.getElementById('treeClearBtn').addEventListener('click', () => {
 function renderLevelChips() {
   const list = document.getElementById('treeLevelList');
   list.innerHTML = treeLevels.map((l, i) => {
+    const colDef = columns.find(c => c.name === l.colName);
+    const editBtn = colDef && colDef.type === 'number'
+      ? `<span class="lc-edit${_treeEditIdx === i ? ' on' : ''}" data-i="${i}" title="Edit numeric split (quantiles / Jenks / manual)">⚙</span>` : '';
+    if (l.bin) {
+      const nCls = l._labels ? l._labels.length : (l.bin.method === 'manual' ? l.bin.cuts.length + 1 : l.bin.k);
+      const cutsTxt = (l._cuts || l.bin.cuts || []).map(fmtBinNum).join(', ');
+      const tip = `${l.colName}: ${l.bin.method}, ${nCls} classes${cutsTxt ? ' — breaks: ' + cutsTxt : ''}`;
+      return `<span class="tree-level-chip has-order" data-i="${i}" title="${escHtml(tip)}">
+        <span class="lc-num">L${i + 1}</span>${escHtml(l.colName)}
+        <span class="lc-bin">${l.bin.method} ${nCls}</span>${editBtn}
+        <span class="lc-rm" data-i="${i}">\xd7</span>
+      </span>`;
+    }
     const hasCustom = !!l.order;
     const vals = currentFeatures.length
       ? [...new Set(currentFeatures.map(f => String(f.properties[l.colName] ?? '∅')))]
@@ -1759,7 +1989,7 @@ function renderLevelChips() {
         : `<span class="lc-ord" data-i="${i}" title="Click to set node order">⇅</span>`;
     return `<span class="tree-level-chip${hasCustom || isAuto ? ' has-order' : ''}" data-i="${i}">
       <span class="lc-num">L${i + 1}</span>${escHtml(l.colName)}
-      ${orderIndicator}
+      ${orderIndicator}${editBtn}
       <span class="lc-rm" data-i="${i}">\xd7</span>
     </span>`;
   }).join('');
@@ -1767,6 +1997,7 @@ function renderLevelChips() {
   list.querySelectorAll('.lc-rm').forEach(btn => btn.addEventListener('click', e => {
     e.stopPropagation();
     closeNodeOrderPopup();
+    cancelTreeEdit();
     treeLevels.splice(+btn.dataset.i, 1);
     renderLevelChips(); treePopulatePicker();
     if (treeLevels.length) buildTree(); else document.getElementById('treeClearBtn').click();
@@ -1776,6 +2007,14 @@ function renderLevelChips() {
     e.stopPropagation();
     if (!currentFeatures.length) return;
     openNodeOrderPopup(+btn.dataset.i, btn);
+  }));
+
+  list.querySelectorAll('.lc-edit').forEach(btn => btn.addEventListener('click', e => {
+    e.stopPropagation();
+    closeNodeOrderPopup();
+    const i = +btn.dataset.i;
+    if (_treeEditIdx === i) { cancelTreeEdit(); resetBinControls(); treePopulatePicker(); renderLevelChips(); }
+    else startEditLevel(i);
   }));
 
   const has = treeLevels.length > 0;
@@ -1800,17 +2039,25 @@ function buildTree() {
   featureColorMap.clear();
   activeTreeNode = null;
 
+  // Numeric levels: (re)compute class breaks from the current (filtered) features
+  treeLevels.forEach(l => {
+    if (!l.bin) return;
+    const b = computeBinning(numericColValues(l.colName), l.bin);
+    l._cuts = b.cuts; l._labels = b.labels;
+  });
+
   function makeNode(indices, depth, value) {
     const colName = depth < treeLevels.length ? treeLevels[depth].colName : null;
     const node = { value, colName, children: [], featureIndices: indices, color: '#888', collapsed: false, depth };
     if (colName) {
+      const level = treeLevels[depth];
       const groups = new Map();
       indices.forEach(idx => {
-        const v = String(currentFeatures[idx].properties[colName] ?? '\u2205');
+        const raw = currentFeatures[idx].properties[colName];
+        const v = level.bin ? binLabelFor(level, raw) : String(raw ?? '\u2205');
         if (!groups.has(v)) groups.set(v, []);
         groups.get(v).push(idx);
       });
-      const level = treeLevels[depth];
       const sortedEntries = sortLevelEntries([...groups.entries()], level);
       sortedEntries.forEach(([val, arr]) => node.children.push(makeNode(arr, depth + 1, val)));
     }
@@ -1818,6 +2065,11 @@ function buildTree() {
   }
 
   function sortLevelEntries(entries, level) {
+    // Numeric bins: low → high, empty values last
+    if (level.bin) {
+      const orderMap = new Map([...level._labels, '∅'].map((v, i) => [v, i]));
+      return entries.slice().sort((a, b) => orderMap.get(a[0]) - orderMap.get(b[0]));
+    }
     // If user has defined a custom order, use it
     if (level.order && level.order.length > 0) {
       const orderMap = new Map(level.order.map((v, i) => [v, i]));
