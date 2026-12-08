@@ -38,6 +38,7 @@ from cluster_core import (  # noqa: E402
     OUT_DIR,
     SCALE_OPTIONS,
     SUPPORTED_EXT,
+    _rotate_xticks,
     _sorted_labels,
     clean_string,
     cluster_validation,
@@ -100,6 +101,16 @@ def _safe_name(i, title):
 
 def _defaults(key, options):
     return [c for c in DEFAULTS.get(key, []) if c in options]
+
+
+def _optional_col(label, options, key, default=None, **kw):
+    """Column selectbox with a "(none)" choice that returns None."""
+    choices = [None] + list(options)
+    return st.selectbox(
+        label, choices, key=key,
+        index=choices.index(default) if default in choices else 0,
+        format_func=lambda v: "(none)" if v is None else v, **kw,
+    )
 
 
 # A numeric hue with more distinct values than this gets a colour gradient
@@ -197,6 +208,82 @@ def scatter_plot(gdf, x, y, hue=None, facet=None, facet_cols=3, share_axes=True,
         title += f" by {clean_string(facet)}"
     fig.suptitle(title)
     return fig
+
+
+RELPLOT_ESTIMATORS = ["mean", "median", "sum", "min", "max", None]
+RELPLOT_ERRORBARS = ["ci", "pi", "se", "sd", None]
+RELPLOT_PALETTES = [None, "tab10", "tab20", "deep", "muted", "Set2", "Paired",
+                    "husl", "viridis", "rocket", "mako", "coolwarm"]
+
+
+def _is_gradient(values):
+    return (pd.api.types.is_numeric_dtype(values)
+            and values.nunique() > MAX_HUE_CATEGORIES)
+
+
+def relational_plot(gdf, kind, x, y, hue=None, size=None, style=None,
+                    row=None, col=None, col_wrap=None, units=None,
+                    height=4.0, aspect=1.2, palette=None, legend="auto",
+                    sharex=True, sharey=True, xscale="linear", yscale="linear",
+                    sizes=None, alpha=None, xlabel_rotation=0, **kind_kws):
+    """``sns.relplot`` (kind "scatter" or "line") with the cluster plots'
+    label order; *kind_kws* go to ``scatterplot`` / ``lineplot``."""
+    used = [c for c in dict.fromkeys([x, y, hue, size, style, row, col, units])
+            if c]
+    data = pd.DataFrame(gdf[used])
+    kws = {}
+
+    # Category columns as text in sorted order, so numbers and strings behave
+    # like in the other plots (seaborn would make a few numbers a gradient).
+    # A column that is also x or y keeps its values there via a copy.
+    def categories(c):
+        name = f"{c} " if c in (x, y) else c
+        order = _sorted_labels(data[c])
+        data[name] = data[c].map(lambda v: None if pd.isna(v) else str(v))
+        return name, [str(v) for v in order]
+
+    if hue is not None and not _is_gradient(data[hue]):
+        hue, kws["hue_order"] = categories(hue)
+    if style is not None:
+        style, kws["style_order"] = categories(style)
+    if size is not None and not pd.api.types.is_numeric_dtype(data[size]):
+        size, kws["size_order"] = categories(size)
+    if row is not None:
+        kws["row_order"] = _sorted_labels(data[row])
+    if col is not None:
+        kws["col_order"] = _sorted_labels(data[col])
+        if row is None and col_wrap:
+            kws["col_wrap"] = col_wrap
+    if sizes is not None and size is not None:
+        kws["sizes"] = sizes
+    if alpha is not None:
+        kws["alpha"] = alpha
+    if kind == "line" and units is not None:
+        kws["units"] = units
+
+    g = sns.relplot(
+        data=data, kind=kind, x=x, y=y, hue=hue, size=size, style=style,
+        row=row, col=col, height=height, aspect=aspect, palette=palette,
+        legend=legend, facet_kws=dict(sharex=sharex, sharey=sharey),
+        **kws, **kind_kws,
+    )
+    g.set(xscale=xscale, yscale=yscale)
+    g.set_axis_labels(clean_string(x), clean_string(y))
+    if row is not None or col is not None:
+        g.set_titles(row_template="{row_name}", col_template="{col_name}")
+    for ax in g.axes.flat:
+        _rotate_xticks(ax, xlabel_rotation)
+    if g.legend is not None:
+        # Variable names show up as the legend title (one semantic) or as
+        # sub-headings (several); tidy them, which also drops the trailing
+        # space added by categories().
+        names = {n for n in (hue, size, style) if n}
+        for t in [g.legend.get_title(), *g.legend.texts]:
+            if t.get_text() in names:
+                t.set_text(clean_string(t.get_text()))
+    title = f"{clean_string(y)} vs {clean_string(x)} ({kind})"
+    g.figure.suptitle(title, y=1.02)
+    return g.figure
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +455,139 @@ if show_scatter:
         share_axes = st.checkbox("Same axis ranges in every panel", value=True,
                                  key="scatter_share", disabled=scatter_facet is None)
 
+st.subheader("Relational plot (sns.relplot)")
+show_rel = st.checkbox("Add a relplot", disabled=len(numeric_cols) < 1)
+rel = {}
+if show_rel:
+    rel_kind = st.radio("kind", ["scatter", "line"], horizontal=True,
+                        key="rel_kind")
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.markdown("**Variables**")
+        rel_x = st.selectbox(
+            "x", all_cols, key="rel_x",
+            index=all_cols.index(numeric_cols[0]) if numeric_cols else 0,
+        )
+        y_default = _defaults("boxplot", numeric_cols)
+        rel_y = st.selectbox(
+            "y", numeric_cols, key="rel_y",
+            index=numeric_cols.index(y_default[0]) if y_default else 0,
+        )
+        rel["hue"] = _optional_col(
+            "hue", all_cols, "rel_hue", default=cluster_col,
+            help=f"Numeric columns with more than {MAX_HUE_CATEGORIES} values "
+            "get a colour gradient.",
+        )
+        rel["size"] = _optional_col("size", all_cols, "rel_size")
+        rel["style"] = _optional_col(
+            "style", category_cols, "rel_style",
+            help="Marker shape (scatter) or dash pattern (line) per value.",
+        )
+    with c2:
+        st.markdown("**Facets**")
+        rel["row"] = _optional_col("row", category_cols, "rel_row")
+        rel["col"] = _optional_col("col", category_cols, "rel_col")
+        rel["col_wrap"] = st.slider(
+            "col_wrap", 0, 8, 3, key="rel_col_wrap",
+            disabled=rel["col"] is None or rel["row"] is not None,
+            help="Panels per row when only col is set; 0 = one row.",
+        ) or None
+        rel["sharex"] = st.checkbox("sharex", True, key="rel_sharex")
+        rel["sharey"] = st.checkbox("sharey", True, key="rel_sharey")
+    with c3:
+        st.markdown("**Appearance**")
+        rel["height"] = st.slider("height (in)", 2.0, 8.0, 4.0, step=0.5,
+                                  key="rel_height")
+        rel["aspect"] = st.slider("aspect", 0.5, 3.0, 1.2, step=0.1,
+                                  key="rel_aspect")
+        rel["palette"] = st.selectbox(
+            "palette", RELPLOT_PALETTES, key="rel_palette",
+            format_func=lambda v: "(seaborn default)" if v is None else v,
+        )
+        rel["legend"] = st.selectbox(
+            "legend", ["auto", "brief", "full", False], key="rel_legend",
+            format_func=lambda v: "off" if v is False else v,
+        )
+        rel["xscale"] = st.selectbox("x scale", SCALE_OPTIONS, key="rel_xscale")
+        rel["yscale"] = st.selectbox("y scale", SCALE_OPTIONS, key="rel_yscale")
+        rel["alpha"] = st.slider("alpha", 0.1, 1.0,
+                                 0.7 if rel_kind == "scatter" else 1.0,
+                                 step=0.05, key=f"rel_alpha_{rel_kind}")
+        rel["xlabel_rotation"] = st.slider("x label rotation (°)", -90, 90, 0,
+                                           step=5, key="rel_rotation")
+    with c4:
+        st.markdown(f"**{rel_kind}plot options**")
+        if rel["size"] is not None and pd.api.types.is_numeric_dtype(gdf[rel["size"]]):
+            lo, hi = (20.0, 200.0) if rel_kind == "scatter" else (0.5, 5.0)
+            rel["sizes"] = st.slider(
+                "sizes (min, max)", lo / 4, hi * 2, (lo, hi), key=f"rel_sizes_{rel_kind}",
+                help="Marker area (scatter) or line width (line) range for size.",
+            )
+        if rel_kind == "scatter":
+            if rel["size"] is None:
+                rel["s"] = st.slider("s (marker size)", 2, 200, 20, key="rel_s")
+            marker = st.selectbox(
+                "marker", ["o", ".", "s", "^", "D", "x", "+"], key="rel_marker",
+                disabled=rel["style"] is not None,
+                help="Ignored when style is set (style picks the markers).",
+            )
+            if rel["style"] is None:
+                rel["marker"] = marker
+            edge = st.checkbox("white edge around markers", key="rel_edge")
+            if rel.get("marker") not in ("x", "+"):  # line markers: edge is the mark
+                rel["edgecolor"] = "white" if edge else "none"
+        else:
+            estimator = st.selectbox(
+                "estimator", RELPLOT_ESTIMATORS, key="rel_estimator",
+                format_func=lambda v: "None (raw lines)" if v is None else v,
+                help="How y values sharing an x are combined.",
+            )
+            rel["estimator"] = estimator
+            eb = st.selectbox(
+                "errorbar", RELPLOT_ERRORBARS, key="rel_errorbar",
+                format_func=lambda v: "None" if v is None else v,
+                disabled=estimator is None,
+                help="ci = bootstrap confidence interval, pi = percentile "
+                "interval, se = standard error, sd = standard deviation.",
+            )
+            if eb in ("ci", "pi"):
+                level = st.slider("errorbar level (%)", 50, 99, 95, key="rel_eb_level")
+                rel["errorbar"] = (eb, level)
+            elif eb in ("se", "sd"):
+                scale = st.slider("errorbar scale (×)", 0.5, 3.0, 1.0, step=0.5,
+                                  key="rel_eb_scale")
+                rel["errorbar"] = (eb, scale)
+            else:
+                rel["errorbar"] = None
+            if estimator is None:
+                rel["errorbar"] = None
+            rel["n_boot"] = st.number_input(
+                "n_boot", 100, 10000, 1000, step=100, key="rel_n_boot",
+                disabled=eb != "ci" or estimator is None,
+                help="Bootstrap samples for ci; lower is faster on big data.",
+            )
+            rel["err_style"] = st.radio("err_style", ["band", "bars"],
+                                        horizontal=True, key="rel_err_style")
+            rel["units"] = _optional_col(
+                "units", category_cols, "rel_units", disabled=estimator is not None,
+                help="With estimator None: draw one line per value of this "
+                "column instead of aggregating.",
+            )
+            if estimator is not None:
+                rel["units"] = None  # seaborn rejects units with an estimator
+            rel["sort"] = st.checkbox("sort (by x)", True, key="rel_sort")
+            rel["markers"] = st.checkbox("markers", False, key="rel_markers")
+            rel["dashes"] = st.checkbox(
+                "dashes", True, key="rel_dashes",
+                help="Dash patterns per style value; off = all solid.",
+            )
+            rel["linewidth"] = st.slider("linewidth", 0.5, 5.0, 1.5, step=0.25,
+                                         key="rel_linewidth")
+            rel["orient"] = st.radio("orient", ["x", "y"], horizontal=True,
+                                     key="rel_orient",
+                                     help="Axis along which values are aggregated "
+                                     "and sorted.")
+
 # -- 3: run -------------------------------------------------------------------
 st.header("3 \u2014 Run")
 if st.button("Run Cluster Validation", type="primary"):
@@ -384,6 +604,9 @@ if st.button("Run Cluster Validation", type="primary"):
         and gdf[scatter_hue].nunique() > MAX_HUE_CATEGORIES
     ):
         hue_checks.append(scatter_hue)
+    if show_rel:
+        hue_checks += [rel[k] for k in ("hue", "style")
+                       if rel[k] and not _is_gradient(gdf[rel[k]])]
     for c in dict.fromkeys(hue_checks):
         n = gdf[c].nunique()
         if n > 20:
@@ -430,6 +653,22 @@ if st.button("Run Cluster Validation", type="primary"):
             if scatter_facet:
                 title += f" by {scatter_facet}"
             figures.append((title, fig))
+
+        if show_rel:
+            too_many = [(rel[k], gdf[rel[k]].nunique()) for k in ("row", "col")
+                        if rel[k] and gdf[rel[k]].nunique() > MAX_FACETS]
+            if too_many:
+                c, n = too_many[0]
+                st.error(f"Relplot skipped: '{c}' has {n} distinct values "
+                         f"(max {MAX_FACETS} panels); pick a categorical column.")
+            else:
+                with st.spinner(f"Drawing relplot ({rel_kind})…"):
+                    fig = relational_plot(gdf, rel_kind, rel_x, rel_y, **rel)
+                title = f"Relplot {rel_kind} — {rel_y} vs {rel_x}"
+                facets = [rel[k] for k in ("row", "col") if rel[k]]
+                if facets:
+                    title += f" by {' and '.join(facets)}"
+                figures.append((title, fig))
     except Exception as e:  # noqa: BLE001
         st.error(f"ERROR: {e}")
         st.session_state.pop("results", None)

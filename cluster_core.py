@@ -72,8 +72,13 @@ def clean_string(s: str) -> str:
 
 
 def _sorted_labels(values):
-    """Sorted unique non-null labels; works for numbers, strings, or a mix."""
-    labels = pd.Series(values).dropna().unique().tolist()
+    """Sorted unique non-null labels; works for numbers, strings, or a mix.
+    A pandas category column keeps its own category order."""
+    s = pd.Series(values).dropna()
+    if isinstance(s.dtype, pd.CategoricalDtype):
+        present = set(s.unique())
+        return [c for c in s.cat.categories if c in present]
+    labels = s.unique().tolist()
     try:
         return sorted(labels)
     except TypeError:  # mixed types, e.g. 1 and "a"
